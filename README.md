@@ -169,6 +169,7 @@ Costs are estimates at list prices, not what you were billed. The usage engine, 
 While CrossBar runs, it watches the Claude desktop app's per-account session folders and makes them agree:
 
 - A session that exists in one account is created in the others. When copies differ, the newest one wins.
+- Signing in to the desktop app with an API key uses a separate data folder, `Claude-3p`. Its sessions are synced with the subscription accounts too.
 - Archiving or unarchiving a session in one account applies to the others.
 - Deleting a few sessions removes them from the others too. They are moved to `session-sync/trash/`, not erased. If more than 5 vanish from one account at once, CrossBar holds them, and the Sessions tab offers Delete Everywhere, which asks first, or Bring Back.
 - While Claude is running, new sessions are added to its open account right away. Existing records in that account are not overwritten or removed until Claude quits.

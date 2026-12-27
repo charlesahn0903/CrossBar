@@ -60,6 +60,7 @@ public actor SessionSyncEngine {
     static let reliefAfterParsing = 50
     /// What the last pass read, so a pass reads only the record files that changed since.
     private var scanCache = SessionScanCache()
+    private var apiScanCache = SessionScanCache()
 
     public init(paths: SessionSyncPaths, isClaudeRunning: @escaping @Sendable () async -> Bool,
                 now: @escaping @Sendable () -> Date = Date.init) {
@@ -102,6 +103,17 @@ public actor SessionSyncEngine {
         }
     }
 
+    private func scanAll() throws -> SessionScan {
+        var scan = try SessionScanner.scan(root: paths.sessionsRoot, cache: &scanCache)
+        guard let root = paths.apiSessionsRoot else { return scan }
+        let api = try SessionScanner.scan(root: root, keyPrefix: SessionSyncPaths.apiKeyPrefix, cache: &apiScanCache)
+        scan.folders += api.folders
+        scan.fileCount += api.fileCount
+        scan.validCount += api.validCount
+        scan.parsedCount += api.parsedCount
+        return scan
+    }
+
     /// `onPlan` hears, once the pass has decided and before it writes anything, what each folder is about to
     /// take, so a screen can show which accounts are catching up while the copies run. It is not called when
     /// the pass stops before deciding.
@@ -122,7 +134,7 @@ public actor SessionSyncEngine {
         let scanned: SessionScan
         let state: SyncState
         do {
-            scanned = try SessionScanner.scan(root: paths.sessionsRoot, cache: &scanCache)
+            scanned = try scanAll()
             state = try SyncState.load(paths)
         } catch {
             summary.abort = "could not read the session folders: \(error.localizedDescription)"
@@ -134,8 +146,7 @@ public actor SessionSyncEngine {
         if scanned.parsedCount >= Self.reliefAfterParsing { malloc_zone_pressure_relief(nil, 0) }
 
         let keys = scanned.folders.map(\.key)
-        let active = running ? ClaudeLog.currentIdentity(log: paths.mainLog) : nil
-        let guarded = ActiveFolder.protectedKeys(running: running, active: active, folderKeys: keys)
+        let guarded = ActiveFolder.protectedKeys(running: running, paths: paths, folderKeys: keys, now: at)
         let plan = SyncPlanner.plan(folders: scanned.folders, state: state, protectedKeys: guarded,
                                     now: atMs, heldResolution: heldResolution)
         summary.deferred = plan.deferred.count

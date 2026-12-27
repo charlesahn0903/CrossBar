@@ -57,15 +57,28 @@ public struct SessionSyncPaths: Sendable {
     public var sessionsRoot: URL
     public var mainLog: URL
     public var stateDir: URL
+    /// Claude Desktop signed in with an API key (or another third-party provider) runs on a data folder of its
+    /// own, `Claude-3p`, with its own sessions and log. Nil leaves it out.
+    public var apiSessionsRoot: URL?
+    public var apiMainLog: URL?
 
-    public var stateFile: URL { stateDir.appendingPathComponent("state.json") }
+    /// Folder keys under `apiSessionsRoot` start with this, so they never meet a key of `sessionsRoot`.
+    public static let apiKeyPrefix = "Claude-3p/"
+
+    /// With the API folder in the sync the state has a file of its own: a CrossBar that does not know that folder
+    /// would read its remembered sessions as vanished and offer to delete them everywhere.
+    public var stateFile: URL {
+        apiSessionsRoot == nil ? legacyStateFile : stateDir.appendingPathComponent("state-with-api.json")
+    }
+    public var legacyStateFile: URL { stateDir.appendingPathComponent("state.json") }
     public var lockFile: URL { stateDir.appendingPathComponent("lock") }
     public var stagingDir: URL { stateDir.appendingPathComponent("staging", isDirectory: true) }
     public var backupsDir: URL { stateDir.appendingPathComponent("backups", isDirectory: true) }
     public var trashDir: URL { stateDir.appendingPathComponent("trash", isDirectory: true) }
 
-    public init(sessionsRoot: URL, mainLog: URL, stateDir: URL) {
+    public init(sessionsRoot: URL, mainLog: URL, stateDir: URL, apiSessionsRoot: URL? = nil, apiMainLog: URL? = nil) {
         self.sessionsRoot = sessionsRoot; self.mainLog = mainLog; self.stateDir = stateDir
+        self.apiSessionsRoot = apiSessionsRoot; self.apiMainLog = apiMainLog
     }
 
     public static func standard(home: URL) -> SessionSyncPaths {
@@ -74,7 +87,9 @@ public struct SessionSyncPaths: Sendable {
         return SessionSyncPaths(
             sessionsRoot: support.appendingPathComponent("Claude/claude-code-sessions", isDirectory: true),
             mainLog: library.appendingPathComponent("Logs/Claude/main.log"),
-            stateDir: support.appendingPathComponent("CrossBar/session-sync", isDirectory: true))
+            stateDir: support.appendingPathComponent("CrossBar/session-sync", isDirectory: true),
+            apiSessionsRoot: support.appendingPathComponent("Claude-3p/claude-code-sessions", isDirectory: true),
+            apiMainLog: library.appendingPathComponent("Logs/Claude-3p/main.log"))
     }
 }
 
@@ -82,6 +97,13 @@ extension SyncState {
     /// A missing file is an empty state. A file that does not parse is set aside and replaced by an empty
     /// state: with nothing remembered, nothing counts as deleted, so starting over is safe.
     public static func load(_ paths: SessionSyncPaths) throws -> SyncState {
+        if paths.stateFile != paths.legacyStateFile,
+           !FileManager.default.fileExists(atPath: paths.stateFile.path),
+           let data = try? Data(contentsOf: paths.legacyStateFile),
+           var state = try? JSONDecoder().decode(SyncState.self, from: data) {
+            state.firstBackup = nil // that backup, if any, did not include the API folder
+            return state
+        }
         let data: Data
         do {
             data = try Data(contentsOf: paths.stateFile)

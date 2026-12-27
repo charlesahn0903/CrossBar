@@ -15,15 +15,21 @@ public struct ClaudeIdentity: Hashable, Codable, Sendable {
 public enum ClaudeLog {
     // Claude Desktop logs this when an account finishes loading its Code sessions.
     private static let pattern = try! NSRegularExpression(
-        pattern: #"\[LocalSessionManager\] Initialization succeeded — accountId=([0-9a-f-]{36}), orgId=([0-9a-f-]{36})"#)
+        pattern: #"(?:(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})[^\n]*?)?\[LocalSessionManager\] Initialization succeeded — accountId=([0-9a-f-]{36}), orgId=([0-9a-f-]{36})"#)
 
     /// The last initialization line wins.
-    public static func identity(in text: String) -> ClaudeIdentity? {
+    public static func identity(in text: String) -> ClaudeIdentity? { initialization(in: text)?.identity }
+
+    /// An initialization and its local time as logged (`yyyy-MM-dd HH:mm:ss`, so it sorts as text).
+    struct Initialization: Equatable { var identity: ClaudeIdentity; var at: String? }
+
+    static func initialization(in text: String) -> Initialization? {
         let range = NSRange(text.startIndex..., in: text)
         guard let match = pattern.matches(in: text, range: range).last,
-              let account = Range(match.range(at: 1), in: text),
-              let org = Range(match.range(at: 2), in: text) else { return nil }
-        return ClaudeIdentity(account: String(text[account]), org: String(text[org]))
+              let account = Range(match.range(at: 2), in: text),
+              let org = Range(match.range(at: 3), in: text) else { return nil }
+        let at = Range(match.range(at: 1), in: text).map { String(text[$0]) }
+        return Initialization(identity: ClaudeIdentity(account: String(text[account]), org: String(text[org])), at: at)
     }
 
     private static func size(of log: URL) -> UInt64 {
@@ -34,8 +40,8 @@ public enum ClaudeLog {
     private static func rotated(_ log: URL) -> URL { log.deletingLastPathComponent().appendingPathComponent("main1.log") }
 
     /// The last identity at or after `offset`.
-    private static func scan(_ log: URL, from offset: UInt64) -> ClaudeIdentity? {
-        identity(in: text(of: log, from: offset))
+    private static func scan(_ log: URL, from offset: UInt64) -> Initialization? {
+        initialization(in: text(of: log, from: offset))
     }
 
     private static func text(of log: URL, from offset: UInt64) -> String {
@@ -48,10 +54,14 @@ public enum ClaudeLog {
     /// Looks at the tail first, then the whole file when the tail has no line. Right after a rotation the
     /// new log has no line yet, so the previous log is searched the same way.
     public static func currentIdentity(log: URL, tailBytes: UInt64 = 512 * 1024) -> ClaudeIdentity? {
+        currentInitialization(log: log, tailBytes: tailBytes)?.identity
+    }
+
+    static func currentInitialization(log: URL, tailBytes: UInt64 = 512 * 1024) -> Initialization? {
         latest(in: log, tailBytes: tailBytes) ?? latest(in: rotated(log), tailBytes: tailBytes)
     }
 
-    private static func latest(in log: URL, tailBytes: UInt64) -> ClaudeIdentity? {
+    private static func latest(in log: URL, tailBytes: UInt64) -> Initialization? {
         let size = size(of: log)
         if let tail = scan(log, from: size > tailBytes ? size - tailBytes : 0) { return tail }
         return size > tailBytes ? scan(log, from: 0) : nil
